@@ -699,6 +699,106 @@ def test_full_runs_report_absolute_progress():
     assert progress_count(part, count=4, baseline=5) == 0
 
 
+# What Render montages printed when 15 workers each decoded a section's whole image and the PC had
+# no memory left (OpenCV 5.0.0 on Windows; FEABAS 3.0.5 then reports the image as not valid).
+OUT_OF_MEMORY_RENDER = r"""2026-11-16 11:31:37-INFO: s0080: start
+[ERROR:0@2.750] global loadsave.cpp:616 cv::imread_ imread_('D:/stack\img_0080.tif'): can't read data: unknown exception
+[ERROR:0@2.768] global loadsave.cpp:616 cv::imread_ imread_('D:/stack\img_0080.tif'): can't read data: unknown exception
+[ERROR:0@4.950] global grfmt_tiff.cpp:117 cv::TIFF_Error D:/stack\img_0080.tif: No space for strip buffer
+[ERROR:0@4.951] global loadsave.cpp:612 cv::imread_ imread_('D:/stack\img_0080.tif'): can't read data: OpenCV(5.0.0) D:\a\opencv-python\opencv-python\opencv\modules\imgcodecs\src\grfmt_tiff.cpp:933: error: (-2:Unspecified error) OpenCV TIFF: failed TIFFReadRGBAStrip(tif, y, (uint32_t*)src_buffer) in function 'cv::TiffDecoder::readData'
+2026-11-16 11:31:46-ERROR: s0080: Image file D:/stack\img_0080.tif not valid!
+2026-11-16 11:31:46-INFO: finished."""
+
+
+def _run_job(tmp_path, text, kind):
+    """Run a job that prints *text*; its output as (stream, line) pairs and its result."""
+    import sys
+    import threading
+    from feabas_workbench.core.jobs import Job, JobSpec
+    (tmp_path / "output.txt").write_text(text, encoding="utf-8")
+    code = "import sys; sys.stdout.write(open(sys.argv[1], encoding='utf-8').read() + '\\n')"
+    spec = JobSpec("Render montages", [sys.executable, "-c", code, str(tmp_path / "output.txt")], tmp_path, kind=kind)
+    out, done, results = [], threading.Event(), []
+    job = Job(spec, on_output=lambda stream, line: out.append((stream, line.rstrip("\n"))),
+              on_finished=lambda res: (results.append(res), done.set()))
+    job.start()
+    assert done.wait(60)
+    return out[1:], results[0]            # without the command line
+
+
+def test_a_step_that_ran_out_of_memory_says_so_and_what_to_do(tmp_path):
+    """FEABAS reports an image OpenCV had no memory to decode as 'not valid': the files look damaged
+    and nothing says that fewer workers would do. The workbench says it where it first happens and
+    once more at the end of the job's output."""
+    out, result = _run_job(tmp_path, OUT_OF_MEMORY_RENDER, "feabas")
+    lines = [line for _, line in out]
+    first = next(i for i, line in enumerate(lines) if "unknown exception" in line)
+    stream, advice = out[first + 1]
+    assert stream == "err" and advice.startswith("-- out of memory: 'Render montages'")
+    assert "fewer workers" in advice and "'not valid'" in advice and "file is fine" in advice
+    assert sum(line.startswith("-- out of memory") for line in lines) == 1     # not after every such line
+    assert lines[-1].startswith("-- 'Render montages' ran out of memory (3 messages") and "fewer workers" in lines[-1]
+    assert result.last_lines[-1] == lines[-1]          # what the 'Job failed' dialog ends with
+    assert [line for line in lines if not line.startswith("-- ")] == OUT_OF_MEMORY_RENDER.splitlines()
+
+
+def test_only_feabas_jobs_and_only_memory_get_the_advice(tmp_path):
+    cuda = "RuntimeError: CUDA out of memory. Tried to allocate 2.00 GiB"      # a batch size, not workers
+    out, _ = _run_job(tmp_path, cuda, "worker")
+    assert [line for _, line in out] == [cuda]
+    unreadable = ("[ WARN:0@0.1] global loadsave.cpp:278 cv::findDecoder imread_('D:/stack/img_0080.tif'): can't "
+                  "open/read file: check file path/integrity\n"
+                  "2026-11-16 11:31:46-ERROR: s0080: Image file D:/stack/img_0080.tif not valid!\n"
+                  "RuntimeError: tile size in group 0 not consistent")
+    out, _ = _run_job(tmp_path, unreadable, "feabas")
+    assert [line for _, line in out] == unreadable.splitlines()
+
+
+@pytest.mark.parametrize("line", [
+    "cv2.error: OpenCV(5.0.0) alloc.cpp:73: error: (-4:Insufficient memory) Failed to allocate 144000000 bytes",
+    "numpy._core._exceptions._ArrayMemoryError: Unable to allocate 2.25 GiB for an array with shape (24576, 24576)",
+    "MemoryError", "MemoryError: bad allocation", "terminate called after throwing an instance of 'std::bad_alloc'",
+    "OSError: [WinError 1455] The paging file is too small for this operation to complete",
+    "OSError: [WinError 8] Not enough memory resources are available to process this command",
+    "OSError: [Errno 12] Cannot allocate memory",
+    "[ERROR:0@4.9] global grfmt_tiff.cpp:117 cv::TIFF_Error D:/a.tif: No space for tile buffer"])
+def test_memory_watch_knows_what_processes_print(line):
+    from feabas_workbench.core.jobs import MemoryWatch
+    assert "fewer workers" in MemoryWatch("Match tiles").note(line)
+
+
+def test_memory_watch_repeats_itself_only_after_a_while():
+    from feabas_workbench.core.jobs import MemoryWatch
+    now = [0.0]
+    watch = MemoryWatch("Render montages", every=60, clock=lambda: now[0])
+    assert watch.summary() is None and watch.note("s0001: 36 tiles | 0.4 min") is None
+    assert watch.note("MemoryError")
+    now[0] = 59
+    assert watch.note("MemoryError") is None
+    now[0] = 61                                    # twelve minutes of sections scroll the first note away
+    assert watch.note("MemoryError")
+    assert "(3 messages" in watch.summary()
+    single = MemoryWatch("Render montages")
+    assert "not valid" not in single.note("MemoryError")          # no image was called that
+    assert "(1 message " in single.summary()
+    # an image that could not be read comes right after another shortage: 'not valid' is explained once
+    late = "[ERROR:0@2.7] global loadsave.cpp:616 cv::imread_ imread_('a.tif'): can't read data: unknown exception"
+    assert "'not valid'" in single.note(late) and single.note(late) is None
+
+
+def test_the_command_line_runner_gives_the_same_advice(tmp_path, monkeypatch):
+    import sys
+    from feabas_workbench.core import pipeline
+    code = "print('numpy._core._exceptions._ArrayMemoryError: Unable to allocate 2.25 GiB'); raise SystemExit(1)"
+    monkeypatch.setattr(pipeline, "step_argv", lambda *_: [sys.executable, "-c", code])
+    log = []
+    run = pipeline.run_step(tmp_path, STEPS_BY_KEY["stitch.rendering"], log=log.append)
+    assert run.exit_code == 1
+    at = next(i for i, line in enumerate(log) if line.strip().startswith("numpy"))     # the output, not the command
+    assert log[at + 1].strip().startswith("-- out of memory: 'Render montages'")
+    assert any(line.startswith("-- 'Render montages' ran out of memory (1 message ") for line in log)
+
+
 # ----------------------------------------------------------------------------- synthetic dataset
 
 def test_demo_project_is_ready_for_stitching(tmp_path):

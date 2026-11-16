@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .jobs import feabas_env, kill_tree
+from .jobs import MemoryWatch, feabas_env, kill_tree
 from .steps import (STEPS_BY_KEY, STANDARD_PIPELINE, RENDER_PIPELINE, Step, count_outputs, expected_outputs,
                     step_argv)
 
@@ -37,7 +37,8 @@ class StepRun:
         return self.skipped or (self.exit_code == 0 and self.done >= self.expected)
 
 
-def _stream(argv: list[str], cwd: Path, env: dict, log: Callable[[str], None], timeout: float | None) -> int:
+def _stream(argv: list[str], cwd: Path, env: dict, log: Callable[[str], None], timeout: float | None,
+            watch: MemoryWatch | None = None) -> int:
     """Run *argv*, stream its output to *log*; stop the whole process tree after *timeout* seconds."""
     options = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == "nt" else {"start_new_session": True})
@@ -55,6 +56,9 @@ def _stream(argv: list[str], cwd: Path, env: dict, log: Callable[[str], None], t
     try:
         for line in proc.stdout:            # type: ignore[union-attr]
             log("   " + line.rstrip("\n"))
+            note = watch.note(line) if watch else None
+            if note:
+                log("   " + note)
     finally:
         try:
             # EOF does not guarantee process exit: keep the watchdog active
@@ -102,7 +106,10 @@ def run_step(root: Path, step: Step, python: str = sys.executable, log: Callable
     if tuning is not None:
         env.update(tuning.env())
         log(f"== {step.label}: {tuning.note}")
-    code = _stream(argv, root, env, log, timeout)
+    watch = MemoryWatch(step.label)
+    code = _stream(argv, root, env, log, timeout, watch)
+    if watch.summary():
+        log(watch.summary())
     done, expected = count_outputs(root, step), expected_outputs(root, step)
     run = StepRun(step, code, time.time() - t0, done, expected)
     log(f"== {step.label}: exit {code}, {done}/{expected} outputs, {run.seconds:.0f} s")

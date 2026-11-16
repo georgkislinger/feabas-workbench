@@ -3,6 +3,33 @@
 All notable changes to FEABAS Workbench. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **A FEABAS step that runs out of memory says so, and that fewer workers fix it.** Render montages on an
+  image stack of large TIFFs filled the log with OpenCV's `can't read data: unknown exception` and `No space
+  for strip buffer` and FEABAS's `Image file … not valid!`, section after section. It read like damaged files;
+  in fact each of the step's workers (up to 15 by default) was decoding the section's whole image at the
+  same time and the PC had no memory left. (OpenCV 5.0.0 decodes an 8-bit TIFF strip through a buffer of four bytes per
+  pixel, so a file written as one strip - as ImageJ/Fiji writes them - takes about six times its size to
+  read: 873 MB for a 12000 × 12000 px image of 137 MB.) With fewer workers the same render went through.
+  - The workbench now puts a line under the first such message, again at most once a minute while they keep
+    coming, and at the end of the job's output (where the *Job failed* dialog shows it too): the step ran out
+    of memory; an image called 'not valid' for that reason is fine; use fewer workers - the step's *workers*
+    setting or *Local parallelism…* - and run it again, what is finished is not redone.
+  - It recognises the out-of-memory messages of OpenCV, NumPy, Python, Windows and Linux in any FEABAS step,
+    in the GUI and in `core.pipeline.run_step` (`tools/run_demo_pipeline.py`). Deep-learning steps are left
+    out: their remedy is a smaller batch or tile, not fewer workers.
+  - How the steps run is unchanged: no worker count is lowered for you.
+
+### Validation
+- The lines of the run that prompted this (OpenCV 5.0.0 on Windows) are a test: the note follows the first of
+  them once, the summary closes the output, an unreadable or missing file gets neither.
+- Reading a 12000 × 12000 px single-strip TIFF with OpenCV 5.0.0 under a memory limit (Linux) gives the same
+  two messages at the same source lines (`loadsave.cpp:616` "unknown exception"; `grfmt_tiff.cpp:933` after
+  "No space for strip buffer"), and FEABAS 3.0.5's render of a 9000 × 9000 px single-strip stack under a
+  limit prints the latter with the note under the first of them.
+
 ## [0.3.10] – 2026-11-13
 
 ### Fixed

@@ -87,6 +87,7 @@
   at LRZ (`changed_steps`) and what the view marks stale (`remote_scan`) both come from `steps.steps_decided_by`.
   The remote side can be run on one machine: build a bundle (`build_workspace_bundle`), copy it and the tiles to the
   folders its manifest names and run its `job.sh` with `SLURM_JOB_ID` set.
+- Out of memory in a FEABAS step: OpenCV only logs that it had no memory to decode an image (`can't read data: unknown exception`, `No space for strip buffer`) and FEABAS then reports `Image file ... not valid!`. `core.jobs.MemoryWatch` reads a FEABAS job's output for such lines (`MEMORY_SIGNS`) and adds the note that says so and to use fewer workers (GUI `Job` with `kind="feabas"`, `pipeline.run_step`); it changes nothing about how the step runs.
 - PySide6 6.12.0 gives away a reference to `True` per `Signal.emit()` (PYSIDE-3477): on Python < 3.12 the GUI aborts
   after a few thousand signals. `pyproject.toml` keeps it out there; `ui/qtcheck.py` measures at start and pads the
   reference counts of an installation that has it; a test fails on any binding that loses references.

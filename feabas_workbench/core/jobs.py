@@ -30,6 +30,58 @@ from typing import Callable
 PROGRESS_PREFIX = "##PROGRESS "
 RESULT_PREFIX = "##RESULT "
 
+# What a process prints when it asked for memory and did not get it. The first group is OpenCV with
+# no memory for its decode buffers: it only logs that and returns no image, which FEABAS reports as
+# "Image file ... not valid!" - a shortage of memory then reads like damaged files unless the
+# workbench says what it was.
+UNREAD_SIGNS = ("can't read data: unknown exception",
+                "no space for strip buffer", "no space for tile buffer", "no space for data buffer")   # its libtiff
+MEMORY_SIGNS = UNREAD_SIGNS + (
+    "insufficient memory", "failed to allocate",                                           # OpenCV's allocator
+    "memoryerror", "unable to allocate",                                                   # Python, NumPy
+    "bad allocation", "bad_alloc",                                                         # C++ runtimes
+    "cannot allocate memory",                                                              # Linux
+    "paging file is too small", "not enough memory", "not enough storage is available",    # Windows
+    "out of memory")
+MEMORY_ADVICE = ("Use fewer workers for this step - its 'workers' setting on the step's page, or Local "
+                 "parallelism… - and run it again: what is finished is not redone. If it happens with one worker "
+                 "too, the images need more memory than this PC has free.")
+
+
+class MemoryWatch:
+    """
+    Notices in a FEABAS job's output that it ran out of memory and says what to do about it. note()
+    gives the advice with the first sign and again at most every *every* seconds while signs keep
+    coming (in a long run the first one scrolls out of sight); summary() closes the job's output.
+    """
+
+    def __init__(self, name: str, every: float = 60.0, clock: Callable[[], float] = time.monotonic):
+        self.name, self.every, self.clock = name, every, clock
+        self.count = 0
+        self._said: float | None = None
+        self._unread_said = False
+
+    def note(self, line: str) -> str | None:
+        low = line.lower()
+        if not any(sign in low for sign in MEMORY_SIGNS):
+            return None
+        self.count += 1
+        unread = any(sign in low for sign in UNREAD_SIGNS)
+        now = self.clock()
+        if self._said is not None and now - self._said < self.every and (self._unread_said or not unread):
+            return None
+        self._said = now
+        self._unread_said = self._unread_said or unread
+        return (f"-- out of memory: '{self.name}' asked for memory this PC had no more of (the line above). "
+                + ("FEABAS calls an image that could not be read for that reason 'not valid', although the file "
+                   "is fine. " if unread else "") + MEMORY_ADVICE)
+
+    def summary(self) -> str | None:
+        if not self.count:
+            return None
+        return (f"-- '{self.name}' ran out of memory ({self.count} message{'' if self.count == 1 else 's'} "
+                f"in this run). {MEMORY_ADVICE}")
+
 
 @dataclass
 class JobSpec:
@@ -94,6 +146,8 @@ class Job:
         self._stop_poll = threading.Event()
         self._baseline = 0
         self._logfh = None
+        # FEABAS jobs only: their parallelism is 'workers'; a deep-learning worker's is not
+        self._memory = MemoryWatch(spec.name) if spec.kind == "feabas" else None
 
     # -- control --------------------------------------------------------
     def start(self) -> None:
@@ -199,6 +253,9 @@ class Job:
                 low = line.lower()
                 stream = "err" if ("error" in low or "traceback" in low or "exception" in low) else "out"
                 self._emit(stream, line)
+                note = self._memory.note(line) if self._memory else None
+                if note:
+                    self._emit("err", note + "\n")
         except ValueError:
             pass
         code = self.proc.wait()
@@ -232,6 +289,9 @@ class Job:
                     self._emit("err", line.rstrip("\n") + "\n")
             except Exception as e:  # noqa: BLE001 - clean-up must never keep the queue from moving on
                 self._emit("err", f"clean-up after cancelling failed: {e}\n")
+        closing = self._memory.summary() if self._memory else None
+        if closing:     # last, so it is what a 'Job failed' dialog and the end of the log show
+            self._emit("err", closing + "\n")
         if self._logfh:
             try:
                 self._logfh.write(f"===== exit {code} after {secs:.0f}s\n")
