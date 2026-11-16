@@ -43,9 +43,10 @@ MEMORY_SIGNS = UNREAD_SIGNS + (
     "cannot allocate memory",                                                              # Linux
     "paging file is too small", "not enough memory", "not enough storage is available",    # Windows
     "out of memory")
-MEMORY_ADVICE = ("Use fewer workers for this step - its 'workers' setting on the step's page, or Local "
-                 "parallelism… - and run it again: what is finished is not redone. If it happens with one worker "
-                 "too, the images need more memory than this PC has free.")
+MEMORY_ADVICE = ("Use fewer workers for this step: halve its 'workers' setting (on the step's page, or Local "
+                 "parallelism…), down to 1 if need be, and run it again - what is finished is not redone. Task "
+                 "Manager need not show the memory as full: what was refused was never used. If one worker runs "
+                 "out too, the images need more memory than this PC has free.")
 
 
 class MemoryWatch:

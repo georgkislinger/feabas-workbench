@@ -15,8 +15,13 @@ versions follow [Semantic Versioning](https://semver.org/).
   read: 873 MB for a 12000 × 12000 px image of 137 MB.) With fewer workers the same render went through.
   - The workbench now puts a line under the first such message, again at most once a minute while they keep
     coming, and at the end of the job's output (where the *Job failed* dialog shows it too): the step ran out
-    of memory; an image called 'not valid' for that reason is fine; use fewer workers - the step's *workers*
-    setting or *Local parallelism…* - and run it again, what is finished is not redone.
+    of memory; an image called 'not valid' for that reason is fine; use fewer workers - halve the step's
+    *workers* setting, down to 1 if need be - and run it again, what is finished is not redone; Task Manager
+    need not show the memory as full, because a request that was refused was never used.
+  - Measured for a stack of 12000 × 8000 px 8-bit images: about 2 GB per render worker (2.2 GB with 1 worker,
+    4.2 GB with 2, 5.9 GB with 3, 8.0 GB with 4, 10.5 GB with 6; Linux, peak of the process tree). FEABAS starts at most one render worker per output tile,
+    and such an image is 6 tiles of 4096 px, so 6, 12 and 15 workers are the same six processes - lowering
+    15 to 12 changes nothing. The troubleshooting table of the user guide says so.
   - It recognises the out-of-memory messages of OpenCV, NumPy, Python, Windows and Linux in any FEABAS step,
     in the GUI and in `core.pipeline.run_step` (`tools/run_demo_pipeline.py`). Deep-learning steps are left
     out: their remedy is a smaller batch or tile, not fewer workers.
