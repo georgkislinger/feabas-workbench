@@ -1,5 +1,9 @@
 <h1 align="center">FEABAS Workbench</h1>
 
+> **Version 0.3.11:** sections imaged one by one (single-image Zeiss Atlas overviews) keep their own image size and
+> pixel size, and fold and structure masks detected on a stitched mip level lie where the folds are instead of shrunk
+> into the top-left corner (compose such sections again) - see the [changelog](CHANGELOG.md).
+>
 > **Version 0.3.10:** fixes the workbench ending abruptly in the middle of a run on Python 3.10/3.11 with PySide6
 > 6.12.0 (a fault in that PySide6 release; installations made with `tools/install.bat` since 8 October can have it) -
 > see the [changelog](CHANGELOG.md).
@@ -251,5 +255,5 @@ Cite FEABAS for the stitching and alignment – that is where the science is:
 and, if the workbench was useful in your work, the workbench too (GitHub's *Cite this repository*
 button uses [CITATION.cff](CITATION.cff)):
 
-> Kislinger, G. (2026). *FEABAS Workbench* (version 0.3.10) [Computer software].
+> Kislinger, G. (2026). *FEABAS Workbench* (version 0.3.11) [Computer software].
 > https://github.com/georgkislinger/feabas-workbench — ORCID 0000-0002-6559-7421
