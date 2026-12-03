@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
 
 from ...core import tiles as T
 from ...core.project import Project, forget_cached_resolution
-from ...core.configs import apply_suggested_mips, suggest_working_mip, suggest_thumbnail_mip
+from ...core.configs import apply_render_resolution, apply_suggested_mips, suggest_working_mip, suggest_thumbnail_mip
 from ..widgets import PathPicker, TileGridWidget, card, hint, form_row, spin, dspin, combo
 from .base import Page
 
@@ -101,9 +101,14 @@ class ProjectPage(Page):
         f, lay = card("Voxel size & tile layout")
         g = QGridLayout()
         g.setHorizontalSpacing(14)
-        self.pix = dspin(0.1, 10000, 4.0, 0.5, 3, " nm"); self.pix.setToolTip("xy pixel size at full resolution (mip0)")
+        self.pix = dspin(0.1, 10000, 4.0, 0.5, 3, " nm")
+        self.pix.setToolTip("xy pixel size at full resolution (mip0). Left at what the image metadata says, each section "
+                            "keeps its own (sections imaged one by one can differ); a value typed in applies to every section.")
         self.thick = dspin(1, 100000, 50.0, 5, 1, " nm"); self.thick.setToolTip("section thickness (z step)")
         self.tile_w = spin(0, 100000, 0); self.tile_h = spin(0, 100000, 0)
+        for s in (self.tile_w, self.tile_h):
+            s.setToolTip("Left at what the image metadata says (or 0), each section keeps its own image size; "
+                         "a size typed in applies to every section.")
         self.meta_btn = QPushButton("Read from image metadata")
         self.mode = combo([("Regular grid from indices", "grid"), ("Microscope stage positions (Thermo or Zeiss metadata)", "stage")], "grid")
         self.ov_x = dspin(0, 100000, 10, 1, 2); self.ov_y = dspin(0, 100000, 10, 1, 2)
@@ -277,6 +282,38 @@ class ProjectPage(Page):
             return None
         return files
 
+    def _first_tile_info(self) -> T.TileInfo | None:
+        """Metadata of the file 'Read from image metadata' reads (None, without a message, if there is none)."""
+        root = self.src.path()
+        try:
+            files = T.list_image_files(root, self.ext.text().strip().lstrip("."), self.recursive.isChecked(), limit=5,
+                                       exclude=self._exclude()) if root and root.is_dir() else []
+            return T.read_tile_info(files[0]) if files else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _pix_from_metadata(self, info: T.TileInfo | None) -> bool:
+        """The pixel size field holds what *info*'s metadata says (as 'Read from image metadata' puts it there)."""
+        if info is None or not info.pixel_size_nm:
+            return False
+        d = self.pix.decimals()
+        return round(float(info.pixel_size_nm), d) == round(self.pix.value(), d)
+
+    def _scan_settings(self) -> tuple[T.LayoutParams, float | None]:
+        """
+        Layout and pixel size for build_plan. Fields that hold what the first tile's metadata says become
+        'each section its own' (0 / None): sections imaged one by one (single-image Zeiss Atlas overviews)
+        differ in image size and pixel size. Values typed in apply to every section.
+        """
+        layout, res = self._layout(), self.pix.value()
+        info = self._first_tile_info()
+        if info is not None:
+            if (layout.tile_w, layout.tile_h) == (info.width, info.height):
+                layout.tile_w = layout.tile_h = 0
+            if self._pix_from_metadata(info):
+                res = None
+        return layout, res
+
     def _guess(self) -> None:
         files = self._files(limit=400)
         if not files:
@@ -370,7 +407,8 @@ class ProjectPage(Page):
             self._read_meta()
         self.scan_btn.setEnabled(False)
         self.scan_info.setText("scanning…")
-        self._worker = _ScanWorker(root, self._rule(), self._layout(), self.pix.value(), self._exclude())
+        layout, resolution = self._scan_settings()
+        self._worker = _ScanWorker(root, self._rule(), layout, resolution, self._exclude())
         self._thread = QThread(self)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
@@ -412,7 +450,8 @@ class ProjectPage(Page):
             return
         name = self.sec_combo.currentText()
         tl = self.plan.sections.get(name, [])
-        self.grid.set_tiles([(t.path, t.x_px, t.y_px, self.plan.tile_w, self.plan.tile_h, f"r{t.iy} c{t.ix}") for t in tl])
+        th, tw = self.plan.tile_size_of(name)
+        self.grid.set_tiles([(t.path, t.x_px, t.y_px, tw, th, f"r{t.iy} c{t.ix}") for t in tl])
 
     def _show_overlap(self) -> None:
         if not self.plan:
@@ -436,7 +475,8 @@ class ProjectPage(Page):
             self.warn("no neighbouring tiles in this section")
             return
         from ..dialogs import OverlapDialog
-        OverlapDialog(pair[0], pair[1], self.plan.tile_w, self.plan.tile_h, self).exec()
+        th, tw = self.plan.tile_size_of(name)
+        OverlapDialog(pair[0], pair[1], tw, th, self).exec()
 
     # -- write -----------------------------------------------------------
     def _update_suggestions(self) -> None:
@@ -470,7 +510,11 @@ class ProjectPage(Page):
         st.source.layout = self._layout().to_dict()
         st.source.path_mode = self.path_mode.currentData()
         v = st.volume
-        v.pixel_size_nm = float(self.plan.resolution_nm if self.pix.value() <= 0 else self.pix.value())
+        # pixel sizes read per section stay unless a pixel size was typed in since: that applies to every section
+        per_section = bool(self.plan.section_resolution) and self._pix_from_metadata(self._first_tile_info())
+        if not per_section:
+            self.plan.section_resolution.clear()
+        v.pixel_size_nm = float(self.plan.resolution_nm if per_section or self.pix.value() <= 0 else self.pix.value())
         v.section_thickness_nm = float(self.thick.value())
         v.tile_w, v.tile_h = self.plan.tile_w, self.plan.tile_h
         v.n_sections = len(self.plan.sections)
@@ -501,6 +545,10 @@ class ProjectPage(Page):
             for note in notes:
                 self.info(note)
             cs.set("stitching", "section_thickness", float(v.section_thickness_nm))
+            # each coordinate file carries its own pixel size; FEABAS renders all montages onto one grid
+            st.suggested, notes = apply_render_resolution(cs, st.suggested, v.pixel_size_nm if plan.mixed_resolution else None)
+            for note in notes:
+                self.info(note)
             cs.save()
         p.save()
         self.write_info.setText(f"wrote {len(files)} coordinate files to {p.stitch_coord_dir}")

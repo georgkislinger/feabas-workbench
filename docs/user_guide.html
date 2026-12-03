@@ -791,7 +791,7 @@ name…</strong> first so the section number lands in the filename.</p>
 <tr>
 <td><strong>Pixel size</strong></td>
 <td>xy pixel size at mip0, in nm.</td>
-<td>Drives the mip suggestions and the exported voxel size. A wrong value gives wrong scale bars everywhere downstream.</td>
+<td>Drives the mip suggestions and the exported voxel size. A wrong value gives wrong scale bars everywhere downstream. Left at what the metadata says, each section keeps its own pixel size (see below); a value you type in applies to every section.</td>
 </tr>
 <tr>
 <td><strong>Section thickness</strong></td>
@@ -806,7 +806,7 @@ name…</strong> first so the section number lands in the filename.</p>
 <tr>
 <td><strong>Tile width / height</strong></td>
 <td>Tile size in pixels.</td>
-<td>Set by hand only if the metadata is unreadable.</td>
+<td>Set by hand only if the metadata is unreadable. Left at what the metadata says, each section keeps its own image size; a size you type in applies to every section.</td>
 </tr>
 <tr>
 <td><strong>Placement</strong></td>
@@ -840,6 +840,12 @@ name…</strong> first so the section number lands in the filename.</p>
 </tr>
 </tbody>
 </table></div>
+<p>Sections imaged one by one – single-image Zeiss Atlas overviews, for example – often differ in image size
+and pixel size from section to section. As long as the pixel size and tile size fields hold what <em>Read from
+image metadata</em> put there, every section's coordinate file gets that section's own <code>{TILE_SIZE}</code> and
+<code>{RESOLUTION}</code>; the scan warns when they differ. With differing pixel sizes, <em>Write coordinate files</em> also sets
+Stitching → <code>rendering.resolution</code> to their median, so FEABAS renders every montage onto one common grid. A value
+you set there yourself is kept; the one the workbench set is taken back once the sections share one pixel size again.</p>
 <h3 id="scan-preview">Scan &amp; preview</h3>
 <ul>
 <li><strong>Scan tiles</strong> – parses every filename, groups by section, computes positions, and reports
@@ -1580,7 +1586,7 @@ the log when most of a section's detected folds were swallowed that way.</p>
 <tr>
 <td><strong>run on</strong></td>
 <td><code>thumbnails</code>, or a <code>stitched sections mipN</code> folder if PNG tiles were rendered.</td>
-<td>Use a finer mip when folds are only a few pixels wide in the thumbnail; the workbench then also writes higher-resolution masks to <code>align/material_masks</code>.</td>
+<td>Use a finer mip when folds are only a few pixels wide in the thumbnail; the workbench then also writes higher-resolution masks to <code>align/material_masks</code>. A stitched level is cut to the section before detection (its last row and column of render tiles reach past it), so its masks lie exactly on the thumbnail. Sections can be detected at different levels; each keeps its own.</td>
 </tr>
 <tr>
 <td><strong>threshold</strong> (0.5)</td>

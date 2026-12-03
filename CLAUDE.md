@@ -17,6 +17,14 @@
   `ConfigStore.save` records when each setting changed (`configs/.workbench_setting_changes.json`), each `Step`
   names the config sections that decide its results (`config_keys`/`config_exclude`), and `RESOURCE_KEYS`
   (workers, caches) never count; outside edits count as a change of the whole file.
+- Coordinate files are per section: `CoordPlan.tile_size_of`/`resolution_of` (sections imaged one by one differ in
+  image and pixel size; `build_plan` reads each section's own unless a size/resolution is passed, and the Project
+  page passes none while its fields hold what the first tile's metadata says). Mixed pixel sizes need Stitching →
+  `rendering.resolution` (`configs.apply_render_resolution`, recorded in `state.suggested` like the mip suggestions).
+- A stitched mip level is padded to whole render tiles, so anything made on it is larger than the section: map it
+  onto the thumbnail grid with `MaskStore.on_section_grid` (crop to `section_shape_at`, then resize), never a plain
+  resize. The fold/YOLO workers take `item["extent"]` to cut the level before detection. `fold_stats.json` and
+  `structures.json` are merged across runs (`workers.common.read_summary`/`write_summary`); `fold_mip(sec)` is per section.
 - FEABAS 3.0.5 run-time fixes live in `vendor/winfix/sitecustomize.py`, put first on PYTHONPATH of every FEABAS job
   (`ui/bridge.feabas_env`) so they reach multiprocessing children too; keep that when adding new ways to launch
   FEABAS. (1) all platforms: `matcher.stitching_matcher` only assigns `phtm` when `compute_photometric` is true but

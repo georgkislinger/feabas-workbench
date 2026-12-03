@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from feabas_workbench.workers.common import load_spec, progress, result, log, run
+from feabas_workbench.workers.common import load_spec, progress, result, log, run, read_summary, write_summary
 
 
 def _nms(dets: list[dict], iou_thr: float = 0.5) -> list[dict]:
@@ -112,7 +112,8 @@ def main() -> int:
     conf = float(spec.get("conf", 0.25)); iou = float(spec.get("iou", 0.5)); max_det = int(spec.get("max_det", 3000))
     log(f"model {spec['model']} classes {names}; using {class_ids or 'all'}; device {device}")
     progress(0, len(items), "starting")
-    summary = {}
+    summary_file = out_dir / "structures.json"
+    summary = read_summary(summary_file)
     n_fail = 0
     for i, item in enumerate(items, 1):
         sec = item["section"]
@@ -126,10 +127,10 @@ def main() -> int:
                                                               "names": {int(k): v for k, v in names.items()}, "detections": dets}), encoding="utf-8")
             summary[sec] = {"n": len(dets), "mip": int(item.get("mip", 0)), "mask_pct": float(100 * (mask > 0).mean())}
         except Exception as e:  # noqa: BLE001
-            n_fail += 1
+            n_fail += 1                       # an earlier result of this section (files and entry) stays as it was
             log(f"FAILED {sec}: {e}")
         progress(i, len(items), f"{sec}: {summary.get(sec, {}).get('n', 0)} objects")
-    (out_dir / "structures.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    write_summary(summary_file, summary)
     result({"n_done": len(items) - n_fail, "n_failed": n_fail, "out_dir": str(out_dir)})
     return 1 if n_fail else 0
 

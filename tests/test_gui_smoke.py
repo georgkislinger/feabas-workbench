@@ -120,6 +120,88 @@ def test_project_page_scan_and_write(app, window, tmp_path):
     shutil.rmtree(proj, ignore_errors=True)
 
 
+def _scan_and_wait(app, page):
+    import time
+    page.plan = None
+    page._scan()
+    t0 = time.time()
+    while page.plan is None and time.time() - t0 < 60:
+        _pump(app)
+        time.sleep(0.02)
+    assert page.plan is not None
+    return page.plan
+
+
+def test_project_page_keeps_each_sections_own_image_and_pixel_size(app, window, tmp_path):
+    """
+    Single-image overview sections differ in image size and pixel size. 'Read from image metadata' fills in the
+    first tile's values; left so, every coordinate file gets its section's own. A pixel size typed in applies to all.
+    """
+    from test_core import _zeiss_overview_sections
+    from feabas_workbench.core.configs import ConfigStore
+    src = _zeiss_overview_sections(tmp_path / "raw")
+    proj = tmp_path / "proj"
+    window.open_project(proj)
+    _pump(app)
+    page = window._pages[1]
+    page.src.setText(str(src))
+    page.preset.setCurrentIndex(page.preset.findData("zeiss"))
+    page.mode.setCurrentIndex(page.mode.findData("stage"))
+    page._read_meta()
+    assert (page.tile_w.value(), page.tile_h.value()) == (64, 48) and page.pix.value() == pytest.approx(20.0)
+    plan = _scan_and_wait(app, page)
+    assert plan.tile_size_of("s0002") == (60, 80) and plan.mixed_resolution
+    page._write()
+    _pump(app)
+    coords = proj / "stitch" / "stitch_coord"
+    assert "{TILE_SIZE}\t60\t80" in (coords / "s0002.txt").read_text(encoding="utf-8")
+    assert "{RESOLUTION}\t20.3125" in (coords / "s0003.txt").read_text(encoding="utf-8")
+    assert ConfigStore(proj / "configs").get("stitching", "rendering.resolution") == pytest.approx(20.0)
+    # a pixel size typed in applies to every section, and the common render resolution set above is taken back
+    page.pix.setValue(21.0)
+    _scan_and_wait(app, page)
+    page._write()
+    _pump(app)
+    assert "{RESOLUTION}\t21\n" in (coords / "s0003.txt").read_text(encoding="utf-8")
+    assert "{TILE_SIZE}\t60\t80" in (coords / "s0002.txt").read_text(encoding="utf-8")
+    assert ConfigStore(proj / "configs").get("stitching", "rendering.resolution") is None
+    assert not window.errors, window.errors
+
+
+def test_masks_page_shows_folds_from_a_stitched_level_where_they_are(app, window, tmp_path):
+    """
+    Folds detected on a stitched mip level finer than the thumbnails (padded to whole render tiles) used to be
+    shown shrunk into the top-left corner of the thumbnail, off the tissue mask they belong to.
+    """
+    import json
+    import cv2
+    import numpy as np
+    from test_core import _mip3_thumb_project
+    st = _mip3_thumb_project(tmp_path)                       # thumbnail 100x120 at mip3, tissue everywhere
+    folds = np.zeros((256, 256), np.uint8)                  # mip2 level: the section is 200x240 of it
+    folds[150:152, 20:200] = 255                            # row 75, columns 10-100 on the thumbnail
+    st.folds_dir.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(st.folds_dir / "s0000.png"), folds)
+    (st.folds_dir / "fold_stats.json").write_text(json.dumps({"s0000": {"mip": 2}}), encoding="utf-8")
+    window.open_project(st.project.root, create=False)
+    _pump(app)
+    i = next(i for i, p in enumerate(window._pages) if getattr(p, "key", "") == "masks")
+    window.show_page(i)
+    _pump(app)
+    page = window._pages[i]
+    shown = {}
+    page.view.set_overlay = lambda name, rgba: shown.__setitem__(name, rgba)
+    page.ov_folds.setChecked(True); page.ov_tissue.setChecked(True)
+    page.sections.set_current("s0000")
+    page._show()
+    fm = shown["folds"][..., 3] > 0
+    rows, cols = np.nonzero(fm.any(axis=1))[0], np.nonzero(fm.any(axis=0))[0]
+    assert fm.shape == (100, 120)
+    assert 74 <= rows.min() and rows.max() <= 76                # shrunk, it sat near row 59
+    assert cols.min() <= 11 and cols.max() >= 99                # shrunk, it ended near column 78
+    assert not window.errors, window.errors
+
+
 def test_section_picker_keeps_the_selection(app):
     """A refresh happens after every mask computation; it must not re-check every section."""
     from feabas_workbench.ui.widgets.section_picker import SectionPicker

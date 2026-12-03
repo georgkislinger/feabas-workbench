@@ -22,6 +22,7 @@ def main():
         elif spec["operation"] == "dark":
             mask = dark_regions(store.thumbnail(section), spec["max_grey"], spec["min_px"], spec["dilate"])
             write_mask(store.folds_dir / f"{section}.png", mask.astype("uint8") * 255)
+            store.note_folds(section, mask, store.thumbnail_mip())
         elif spec["operation"] == "compose":
             if spec["skip_edited"] and store.is_hand_edited(section):
                 continue

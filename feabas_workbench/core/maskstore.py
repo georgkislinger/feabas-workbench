@@ -115,7 +115,7 @@ class MaskStore:
         p = self.folds_dir / f"{sec}.png"
         if not p.is_file():
             return False
-        fm = self.fold_mip()
+        fm = self.fold_mip(sec)
         if fm is not None and fm < self.thumbnail_mip():
             return False                       # made from the stitched sections, not from the thumbnails
         return self.older_than_thumbnail(p, sec)
@@ -131,20 +131,101 @@ class MaskStore:
         p = self.folds_dir / f"{sec}_prob.png"
         return read_mask(p) if p.is_file() else None
 
-    def fold_mip(self) -> int | None:
+    def fold_stats(self) -> dict:
+        """masks/folds/fold_stats.json: section -> {fold_pct, shape, mip} of its latest fold detection."""
         p = self.folds_dir / "fold_stats.json"
         if p.is_file():
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
-                for v in d.values():
-                    return int(v.get("mip", 0))
+                return d if isinstance(d, dict) else {}
             except ValueError:
                 pass
-        return None
+        return {}
+
+    def fold_mip(self, sec: str | None = None) -> int | None:
+        """
+        Mip level the fold mask of *sec* was detected at; without a section, or for one with no entry
+        (the file used to be rewritten with only the sections of the latest run), the finest of all.
+        """
+        d = self.fold_stats()
+        if sec is not None and isinstance(d.get(sec), dict):
+            return int(d[sec].get("mip", 0))
+        mips = [int(v.get("mip", 0)) for v in d.values() if isinstance(v, dict)]
+        return min(mips) if mips else None
+
+    def note_folds(self, sec: str, mask: np.ndarray, mip: int) -> None:
+        """Record a fold mask written to masks/folds by other means than the fold worker (its mip level counts)."""
+        d = self.fold_stats()
+        d[sec] = {"fold_pct": float(100.0 * np.asarray(mask).astype(bool).mean()), "shape": list(np.shape(mask)[:2]),
+                  "mip": int(mip)}
+        self.folds_dir.mkdir(parents=True, exist_ok=True)
+        (self.folds_dir / "fold_stats.json").write_text(json.dumps(dict(sorted(d.items())), indent=1), encoding="utf-8")
 
     def structure_mask(self, sec: str) -> np.ndarray | None:
         p = self.structures_dir / f"{sec}.png"
         return read_mask(p) > 0 if p.is_file() else None
+
+    def structure_mip(self, sec: str) -> int | None:
+        """Mip level the structure mask of *sec* was detected at (from masks/structures/<sec>.json)."""
+        p = self.structures_dir / f"{sec}.json"
+        if p.is_file():
+            try:
+                return int(json.loads(p.read_text(encoding="utf-8")).get("mip"))
+            except (ValueError, TypeError, AttributeError):
+                pass
+        return None
+
+    # -- section geometry ---------------------------------------------------
+    def section_shape_at(self, sec: str, mip: int, thumb_shape: tuple[int, int] | None = None) -> tuple[int, int] | None:
+        """
+        (height, width) of the section at *mip* on the thumbnail's grid: thumbnail size * 2**(thumbnail mip - mip).
+        A stitched montage is rendered as whole tiles, so a level read from the stitched sections is padded
+        on the right and bottom; this is the part of it that is the section.
+        """
+        if thumb_shape is None:
+            thumb_shape = self.thumbnail_shape(sec)
+            if thumb_shape is None:
+                return None
+        f = 2.0 ** (self.thumbnail_mip() - int(mip))
+        return int(round(thumb_shape[0] * f)), int(round(thumb_shape[1] * f))
+
+    def on_section_grid(self, arr: np.ndarray, mip: int | None, sec: str, shape: tuple[int, int],
+                        thumb_shape: tuple[int, int] | None = None) -> np.ndarray:
+        """
+        Resample a mask made at *mip* to *shape* on the thumbnail's grid. A mask made on a stitched
+        montage level covers the padded tile grid: only its top-left part, the section, is resampled,
+        so it is not stretched (which shifts its content by up to a render tile).
+        """
+        arr = np.asarray(arr)
+        if mip is not None:
+            exp = self.section_shape_at(sec, mip, thumb_shape)
+            if exp is not None and (arr.shape[0] > exp[0] + 1 or arr.shape[1] > exp[1] + 1):
+                out = np.zeros(exp + arr.shape[2:], arr.dtype)
+                h, w = min(exp[0], arr.shape[0]), min(exp[1], arr.shape[1])
+                out[:h, :w] = arr[:h, :w]
+                arr = out
+        return resize_mask(arr, shape)
+
+    def folds_at(self, sec: str, shape: tuple[int, int], thumb_shape: tuple[int, int] | None = None) -> np.ndarray | None:
+        """Fold mask (bool) of a section at *shape* on the thumbnail's grid; an imported one is preferred."""
+        ext = self.external_mask("folds", sec)
+        if ext is not None:
+            src, mip = ext, self.external_mip("folds")
+        else:
+            src, mip = self.fold_mask(sec), self.fold_mip(sec)
+        if src is None:
+            return None
+        return self.on_section_grid(np.asarray(src).astype(np.uint8), mip, sec, shape, thumb_shape) > 0
+
+    def fold_prob_at(self, sec: str, shape: tuple[int, int]) -> np.ndarray | None:
+        pr = self.fold_prob(sec)
+        return None if pr is None else self.on_section_grid(pr, self.fold_mip(sec), sec, shape)
+
+    def structures_at(self, sec: str, shape: tuple[int, int], thumb_shape: tuple[int, int] | None = None) -> np.ndarray | None:
+        st = self.structure_mask(sec)
+        if st is None:
+            return None
+        return self.on_section_grid(st.astype(np.uint8), self.structure_mip(sec), sec, shape, thumb_shape) > 0
 
     def tissue_mask(self, sec: str) -> np.ndarray | None:
         p = self.tissue_dir / f"{sec}.png"
@@ -227,7 +308,8 @@ class MaskStore:
         ext = self.external_mask("tissue", sec)
         shape = self.thumbnail_shape(sec)
         if ext is not None and shape is not None:
-            write_mask(self.tissue_dir / f"{sec}.png", ((resize_mask(ext, shape) > 0) * 255).astype(np.uint8))
+            small = self.on_section_grid((ext > 0).astype(np.uint8), self.external_mip("tissue"), sec, shape, shape)
+            write_mask(self.tissue_dir / f"{sec}.png", ((small > 0) * 255).astype(np.uint8))
             return True
         return self.compute_tissue(sec, params, save=True) is not None
 
@@ -316,16 +398,21 @@ class MaskStore:
             m = read_mask(f)
             th, tw = img.shape[:2]
             exp_h, exp_w = th * 2 ** (tm - mip), tw * 2 ** (tm - mip)
-            if abs(m.shape[0] - exp_h) > 0.1 * exp_h or abs(m.shape[1] - exp_w) > 0.1 * exp_w:
+            # larger is fine up to a point: masks made on stitched montage levels are padded to whole render tiles
+            if (m.shape[0] < 0.9 * exp_h or m.shape[1] < 0.9 * exp_w
+                    or m.shape[0] > 2 * exp_h or m.shape[1] > 2 * exp_w):
                 warnings.append(f"{sec}: mask {m.shape[1]}x{m.shape[0]} vs expected ~{exp_w:.0f}x{exp_h:.0f} at mip{mip}; check the mip level")
-            small = resize_mask(m, (th, tw))
+            small = self.on_section_grid(m, mip, sec, (th, tw), (th, tw))
             if kind == "tissue":
                 write_mask(self.tissue_dir / f"{sec}.png", (small > 0).astype(np.uint8) * 255)
                 write_mask(self.external_dir / "tissue" / f"{sec}.png", (m > 0).astype(np.uint8) * 255)
             elif kind == "folds":
                 write_mask(self.folds_dir / f"{sec}.png", (small > 0).astype(np.uint8) * 255)
                 write_mask(self.external_dir / "folds" / f"{sec}.png", (m > 0).astype(np.uint8) * 255)
+                self.note_folds(sec, small > 0, tm)        # masks/folds now holds a thumbnail-mip mask
             else:
+                if mip < tm:                # the fine copy must be the section on the thumbnail grid, not the padded tile grid
+                    m = self.on_section_grid(m, mip, sec, self.section_shape_at(sec, mip, (th, tw)), (th, tw))
                 for arr in (small, m):      # FEABAS needs at least a rim of excluded pixels
                     arr[0, :] = LABEL_EXCLUDE; arr[-1, :] = LABEL_EXCLUDE; arr[:, 0] = LABEL_EXCLUDE; arr[:, -1] = LABEL_EXCLUDE
                 write_mask(self.thumb_mask_dir / f"{sec}.png", small)
@@ -343,21 +430,16 @@ class MaskStore:
         return {"imported": imported, "missing": missing, "mip": int(mip), "warnings": warnings, "kind": kind}
 
     # -- composition ----------------------------------------------------------
-    def _tissue_at(self, sec: str, shape: tuple[int, int]) -> np.ndarray:
+    def _tissue_at(self, sec: str, shape: tuple[int, int], thumb_shape: tuple[int, int] | None = None) -> np.ndarray:
         """Tissue mask resampled to *shape*, preferring the full-resolution external copy."""
         ext = self.external_mask("tissue", sec)
-        src = ext if ext is not None else self.tissue_mask(sec)
+        if ext is not None:
+            return self.on_section_grid((ext > 0).astype(np.uint8), self.external_mip("tissue"), sec, shape, thumb_shape) > 0
+        src = self.tissue_mask(sec)
         if src is None:
             src = self.default_tissue(sec)
         if src is None:
             src = np.ones(shape, bool)
-        return resize_mask(np.asarray(src).astype(np.uint8), shape) > 0
-
-    def _folds_at(self, sec: str, shape: tuple[int, int]) -> np.ndarray | None:
-        ext = self.external_mask("folds", sec)
-        src = ext if ext is not None else self.fold_mask(sec)
-        if src is None:
-            return None
         return resize_mask(np.asarray(src).astype(np.uint8), shape) > 0
 
     def thumbnail_nm_per_px(self, sec: str) -> float:
@@ -388,7 +470,7 @@ class MaskStore:
         dropped = {"fold_px": 0, "outside_px": 0}
 
         def build(target_shape, dil_scale=1):
-            tissue = self._tissue_at(sec, target_shape)
+            tissue = self._tissue_at(sec, target_shape, shape)
             extra = None
             m = int(round(margin_px * dil_scale))
             if m > 0:
@@ -397,16 +479,15 @@ class MaskStore:
                     tissue = tissue & ~band      # the band is simply outside: not meshed, not rendered
                 else:
                     extra = {int(margin_label): band}   # kept and rendered, but never matched
-            folds = self._folds_at(sec, target_shape) if use_folds else None
+            folds = self.folds_at(sec, target_shape, shape) if use_folds else None
             if folds is not None and target_shape == shape and clip_folds:
                 # folds only get their label inside the tissue: count what the tissue mask swallows
                 dropped["fold_px"] = int(folds.sum())
                 dropped["outside_px"] = int((folds & ~tissue).sum())
             mat = compose_material_mask(tissue, folds, fold_label, extra=extra, clip_folds=clip_folds)
             if structure_mode != "off":
-                st = self.structure_mask(sec)
+                st = self.structures_at(sec, target_shape, shape)
                 if st is not None:
-                    st = resize_mask(st.astype(np.uint8), target_shape) > 0
                     mat = structure_material_mask(mat, st, int(structure_dilate * dil_scale))
             return mat, folds is not None
 

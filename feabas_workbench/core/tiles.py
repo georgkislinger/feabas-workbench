@@ -736,7 +736,14 @@ def format_stitch_coord(tiles: list[Tile], root_dir: Path, resolution_nm: float,
 
 @dataclass
 class CoordPlan:
-    """Everything needed to write stitch_coord files; also a preview model."""
+    """
+    Everything needed to write stitch_coord files; also a preview model.
+
+    tile_w/tile_h are the most common tile size and resolution_nm the project's pixel size. Sections
+    imaged one by one (single-image Zeiss Atlas overviews) can differ in image size and pixel size;
+    those are listed in section_tile_size / section_resolution and get their own {TILE_SIZE} /
+    {RESOLUTION} line.
+    """
     sections: dict[str, list[Tile]] = field(default_factory=dict)   # section name -> tiles
     tile_w: int = 0
     tile_h: int = 0
@@ -744,6 +751,21 @@ class CoordPlan:
     root_dir: Path = Path(".")
     placed_by_stage: bool = False
     warnings: list[str] = field(default_factory=list)
+    section_tile_size: dict[str, tuple[int, int]] = field(default_factory=dict)   # name -> (h, w), where != (tile_h, tile_w)
+    section_resolution: dict[str, float] = field(default_factory=dict)          # name -> nm/px from the metadata
+
+    def tile_size_of(self, name: str) -> tuple[int, int]:
+        """(height, width) of the tiles of one section."""
+        return self.section_tile_size.get(name, (self.tile_h, self.tile_w))
+
+    def resolution_of(self, name: str) -> float:
+        return float(self.section_resolution.get(name, self.resolution_nm))
+
+    @property
+    def mixed_resolution(self) -> bool:
+        """Sections differ in pixel size by more than 0.1 %: the montages need a common render resolution."""
+        vals = [v for v in self.section_resolution.values() if v > 0]
+        return bool(vals) and (max(vals) - min(vals)) > 1e-3 * min(vals)
 
     @property
     def n_tiles(self) -> int:
@@ -761,12 +783,17 @@ class CoordPlan:
         tl = self.sections.get(name, [])
         if not tl:
             return 0.0, 0.0
-        return (max(t.x_px for t in tl) + self.tile_w, max(t.y_px for t in tl) + self.tile_h)
+        th, tw = self.tile_size_of(name)
+        return (max(t.x_px for t in tl) + tw, max(t.y_px for t in tl) + th)
 
 
 def build_plan(root: os.PathLike | str, rule: NamingRule, layout: LayoutParams,
                resolution_nm: float | None = None, read_stage: bool | None = None,
                z_pad: int | None = None, exclude: Iterable[os.PathLike | str] = ()) -> CoordPlan:
+    """
+    Scan *root* and place every section's tiles. A tile size in *layout* and a *resolution_nm* apply
+    to every section; left out (0 / None), each section's own are read from its first tile.
+    """
     root = Path(root)
     tiles, unmatched = scan_tiles(root, rule, exclude=exclude)
     plan = CoordPlan(root_dir=root)
@@ -778,9 +805,11 @@ def build_plan(root: os.PathLike | str, rule: NamingRule, layout: LayoutParams,
                              f"(e.g. {unmatched[0].name}).")
 
     info = read_tile_info(tiles[0].path)
+    fixed_size = bool(layout.tile_w and layout.tile_h)
+    fixed_res = resolution_nm is not None and resolution_nm > 0
     tile_w = layout.tile_w or info.width
     tile_h = layout.tile_h or info.height
-    if resolution_nm is None or resolution_nm <= 0:
+    if not fixed_res:
         resolution_nm = info.pixel_size_nm or 4.0
     plan.tile_w, plan.tile_h, plan.resolution_nm = tile_w, tile_h, float(resolution_nm)
     layout = LayoutParams.from_dict(layout.to_dict())
@@ -795,20 +824,49 @@ def build_plan(root: os.PathLike | str, rule: NamingRule, layout: LayoutParams,
         z_pad = max(4, len(str(max(zs) + layout.z_offset)))
     groups = group_by_section(tiles)
     all_stage_ok = True
+    sizes: dict[str, tuple[int, int]] = {}
     for z, tl in groups.items():
+        name = section_name(z + layout.z_offset, z_pad)
+        # image and pixel size of this section (sections imaged one by one need not share them)
+        th, tw, res = tile_h, tile_w, plan.resolution_nm
+        if not (fixed_size and fixed_res):
+            si = info if tl[0].path == tiles[0].path else read_tile_info(tl[0].path)
+            if not fixed_size and si.width and si.height:
+                th, tw = si.height, si.width
+            if not fixed_res and si.pixel_size_nm:
+                res = float(si.pixel_size_nm)
+        sizes[name] = (th, tw)
+        if not fixed_res and info.pixel_size_nm:
+            plan.section_resolution[name] = res
+        sec_layout = layout
+        if (th, tw) != (layout.tile_h, layout.tile_w):
+            sec_layout = LayoutParams.from_dict(layout.to_dict())
+            sec_layout.tile_w, sec_layout.tile_h = tw, th
         if use_stage:
-            src = resolve_positions(tl, plan.resolution_nm, tile_w)
+            src = resolve_positions(tl, res, tw)
             if src == "mosaic" and "mosaic" not in " ".join(plan.warnings):
                 plan.warnings.append("Stage position is per mosaic in this metadata; tile offsets from the mosaic entry were used.")
-            ok = place_tiles_stage(tl, layout, plan.resolution_nm)
+            ok = place_tiles_stage(tl, sec_layout, res)
             all_stage_ok = all_stage_ok and ok
         else:
-            place_tiles_grid(tl, layout)
-        name = section_name(z + layout.z_offset, z_pad)
+            place_tiles_grid(tl, sec_layout)
         plan.sections[name] = tl
     plan.placed_by_stage = bool(use_stage and all_stage_ok)
     if use_stage and not all_stage_ok:
         plan.warnings.append("Stage coordinates missing or degenerate for some sections; those used grid placement.")
+    if sizes:                     # the most common size is the project's; the others are listed per section
+        plan.tile_h, plan.tile_w = Counter(sizes.values()).most_common(1)[0][0]
+        plan.section_tile_size = {n: s for n, s in sizes.items() if s != (plan.tile_h, plan.tile_w)}
+    if plan.section_tile_size:
+        areas = sorted(plan.tile_size_of(n) for n in plan.sections)
+        lo, hi = min(areas, key=lambda s: s[0] * s[1]), max(areas, key=lambda s: s[0] * s[1])
+        plan.warnings.append(f"Image size differs between sections ({lo[1]}×{lo[0]} to {hi[1]}×{hi[0]} px); "
+                             f"each coordinate file gets its own tile size.")
+    if plan.mixed_resolution:
+        vals = list(plan.section_resolution.values())
+        plan.resolution_nm = float(np.median(vals))
+        plan.warnings.append(f"Pixel size differs between sections ({min(vals):.4g}–{max(vals):.4g} nm); each coordinate "
+                             f"file gets its own, and the montages are rendered to a common {plan.resolution_nm:.4g} nm grid.")
 
     # sanity: duplicate positions in a section
     for name, tl in plan.sections.items():
@@ -829,7 +887,8 @@ def write_plan(plan: CoordPlan, out_dir: os.PathLike | str, path_mode: str = "re
         p = out_dir / f"{name}.txt"
         if p.exists() and not overwrite:
             continue
-        p.write_text(format_stitch_coord(tl, plan.root_dir, plan.resolution_nm, plan.tile_h, plan.tile_w, path_mode),
+        th, tw = plan.tile_size_of(name)
+        p.write_text(format_stitch_coord(tl, plan.root_dir, plan.resolution_of(name), th, tw, path_mode),
                      encoding="utf-8")
         written.append(p)
     return written

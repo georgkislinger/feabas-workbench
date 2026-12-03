@@ -495,6 +495,141 @@ def test_border_band_is_uniform_when_tissue_touches_the_image_edge():
     assert not band[60:140, 120:180].any()
 
 
+# ----------------------------------------------------------------------------- sections imaged one by one
+
+def _zeiss_overview_sections(folder):
+    """Single-tile overview sections that differ in image size and pixel size (20, 20, 20.3125 nm)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for sec, (w, h, fov_x) in {1: (64, 48, 1.28), 2: (80, 60, 1.60), 3: (64, 48, 1.30)}.items():
+        _write_zeiss_tile(folder / f"Tile_r1-c1_S_{sec:03d}_1.tif",
+                          _fibics_xml(w, h, (fov_x, fov_x * h / w), (100.0, 200.0), (0.0, 0.0), 1, 1), w, h)
+    return folder
+
+
+def test_stitch_coords_carry_each_sections_own_tile_and_pixel_size(tmp_path):
+    """Single-tile overview sections differ in image size and pixel size; each coordinate file must say its own."""
+    src = _zeiss_overview_sections(tmp_path / "raw")
+    plan = T.build_plan(src, T.NamingRule(preset="zeiss"), T.LayoutParams(mode="stage"))
+    assert list(plan.sections) == ["s0001", "s0002", "s0003"]
+    assert plan.tile_size_of("s0001") == (48, 64) and plan.tile_size_of("s0002") == (60, 80)
+    assert (plan.tile_h, plan.tile_w) == (48, 64)                 # the most common size is the project's
+    assert plan.section_bbox("s0002") == (80, 60)
+    assert plan.resolution_of("s0003") == pytest.approx(1300 / 64)
+    assert plan.mixed_resolution and plan.resolution_nm == pytest.approx(20.0)
+    assert any("Image size differs" in w for w in plan.warnings) and any("Pixel size differs" in w for w in plan.warnings)
+    out = tmp_path / "coords"
+    T.write_plan(plan, out)
+    c2 = (out / "s0002.txt").read_text(encoding="utf-8")
+    c3 = (out / "s0003.txt").read_text(encoding="utf-8")
+    assert "{TILE_SIZE}\t60\t80" in c2 and "{RESOLUTION}\t20\n" in c2
+    assert "{TILE_SIZE}\t48\t64" in c3 and "{RESOLUTION}\t20.3125" in c3
+    # values given apply to every section
+    fixed = T.build_plan(src, T.NamingRule(preset="zeiss"), T.LayoutParams(mode="stage", tile_w=64, tile_h=48), resolution_nm=20.0)
+    assert not fixed.section_tile_size and not fixed.section_resolution and not fixed.mixed_resolution
+    assert fixed.tile_size_of("s0002") == (48, 64)
+
+
+def test_common_render_resolution_is_set_and_taken_back_but_never_over_a_hand_set_one(tmp_path):
+    from feabas_workbench.core.configs import apply_render_resolution
+    cs = ConfigStore(_fake_project(tmp_path, 1).configs_dir)
+    rec, notes = apply_render_resolution(cs, {}, 50.1)
+    assert cs.get("stitching", "rendering.resolution") == 50.1 and notes
+    rec, notes = apply_render_resolution(cs, rec, None)           # the sections share one pixel size again
+    assert cs.get("stitching", "rendering.resolution") is None and not rec and not notes
+    cs.set("stitching", "rendering.resolution", 60.0)              # chosen by hand
+    rec, notes = apply_render_resolution(cs, rec, 50.1)
+    assert cs.get("stitching", "rendering.resolution") == 60.0 and "kept your" in notes[0]
+    rec, notes = apply_render_resolution(cs, rec, None)
+    assert cs.get("stitching", "rendering.resolution") == 60.0 and not notes
+
+
+def _mip3_thumb_project(tmp_path, thumb_shape=(100, 120)):
+    import cv2
+    from feabas_workbench.core.maskstore import MaskStore
+    p = _fake_project(tmp_path, 1)
+    cs = ConfigStore(p.configs_dir)
+    cs.set("thumbnail", "thumbnail_mip_level", 3)
+    cs.save()
+    st = MaskStore(p)
+    st.thumb_dir.mkdir(parents=True)
+    cv2.imwrite(str(st.thumb_dir / "s0000.png"), np.full(thumb_shape, 90, np.uint8))
+    st.tissue_dir.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(st.tissue_dir / "s0000.png"), np.full(thumb_shape, 255, np.uint8))
+    return st
+
+
+def test_fold_mask_from_a_padded_montage_level_is_cropped_not_stretched(tmp_path):
+    """
+    Fold maps detected on a stitched mip level cover the whole render tile grid (padded right/bottom).
+    They must be cut to the section, not resized onto the thumbnail grid (which shifts every fold).
+    """
+    import json
+    import cv2
+    st = _mip3_thumb_project(tmp_path)                      # thumbnail 100x120 at mip3
+    assert st.section_shape_at("s0000", 2) == (200, 240)
+    folds = np.zeros((256, 256), np.uint8)                  # mip2, padded to whole 128-px tiles
+    folds[150:152, 20:200] = 255                            # a fold at row 150 of mip2 = row 75 of the thumbnail
+    st.folds_dir.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(st.folds_dir / "s0000.png"), folds)
+    (st.folds_dir / "fold_stats.json").write_text(json.dumps({"s0000": {"mip": 2, "fold_pct": 0.5}}), encoding="utf-8")
+    assert st.fold_mip("s0000") == 2 and st.hires_mip() == 2
+    on_thumb = st.folds_at("s0000", (100, 120))
+    rows = np.nonzero(on_thumb.any(axis=1))[0]
+    assert rows.min() >= 74 and rows.max() <= 76            # stretched, it would sit near row 59
+    info = st.compose("s0000", use_folds=True, write_hires=True)
+    assert info["hires"] and info["hires_mip"] == 2
+    hi = cv2.imread(str(st.align_mask_dir / "s0000.png"), 0)
+    lo = cv2.imread(str(st.thumb_mask_dir / "s0000.png"), 0)
+    assert hi.shape == (200, 240) and lo.shape == (100, 120)
+    assert hi[150, 100] == 50 and hi[120, 100] != 50 and lo[75, 50] == 50
+
+
+def test_fold_mip_is_per_section_with_the_finest_overall(tmp_path):
+    import json
+    st = _mip3_thumb_project(tmp_path)
+    st.folds_dir.mkdir(parents=True, exist_ok=True)
+    (st.folds_dir / "fold_stats.json").write_text(json.dumps({"s0000": {"mip": 3}, "s0001": {"mip": 2}}), encoding="utf-8")
+    assert st.fold_mip("s0000") == 3 and st.fold_mip("s0001") == 2 and st.fold_mip() == 2
+    assert st.fold_mip("s0009") == 2                         # no entry of its own: the finest of all
+    # fold masks made on the thumbnail by other means record their level, next to the others
+    st.note_folds("s0001", np.zeros((100, 120), bool), 3)
+    assert st.fold_mip("s0001") == 3 and st.fold_stats()["s0000"] == {"mip": 3}
+
+
+def test_fold_input_from_a_stitched_level_is_cut_to_the_section(tmp_path):
+    """The fold / structure workers read a stitched mip level; with 'extent' they skip the tile padding."""
+    import cv2
+    from feabas_workbench.workers.fold_predict import load_section_image
+    d = tmp_path / "stitched_sections" / "mip2" / "s0000"
+    d.mkdir(parents=True)
+    for r in (1, 2):
+        for c in (1, 2):
+            cv2.imwrite(str(d / f"s0000_tr{r}-tc{c}.png"), np.full((128, 128), 10 * r + c, np.uint8))
+    (d / "metadata.txt").write_text("{ROOT_DIR}\t" + str(d) + "\n{TILE_SIZE}\t128\t128\n" + "".join(
+        f"s0000_tr{r}-tc{c}.png\t{(c - 1) * 128}\t{(r - 1) * 128}\t{c * 128}\t{r * 128}\n" for r in (1, 2) for c in (1, 2)),
+        encoding="utf-8")
+    item = {"section": "s0000", "tiled_base": str(tmp_path / "stitched_sections"), "mip": 2}
+    assert load_section_image(item).shape == (256, 256)
+    img = load_section_image({**item, "extent": [200, 240]})
+    assert img.shape == (200, 240) and img[199, 239] == 22 and img[0, 0] == 11
+    assert load_section_image({**item, "extent": [260, 250]}).shape == (260, 250)      # never smaller than asked
+
+
+def test_detection_summaries_keep_the_sections_of_earlier_runs(tmp_path):
+    from feabas_workbench.workers.common import read_summary, write_summary
+    f = tmp_path / "fold_stats.json"
+    assert read_summary(f) == {}
+    write_summary(f, {"s0002": {"mip": 2}, "s0001": {"mip": 2}})
+    s = read_summary(f)
+    s["s0003"] = {"mip": 3}                                  # a later run on another section
+    write_summary(f, s)
+    assert list(read_summary(f)) == ["s0001", "s0002", "s0003"]
+    f.write_text("[1, 2]", encoding="utf-8")
+    assert read_summary(f) == {}
+    f.write_text("{broken", encoding="utf-8")
+    assert read_summary(f) == {}
+
+
 # ----------------------------------------------------------------------------- worker launch environment
 
 def test_worker_package_root_holds_only_the_package(tmp_path, monkeypatch):
