@@ -3,7 +3,7 @@
 All notable changes to FEABAS Workbench. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.11] – 2026-12-03
 
 ### Fixed
 - **Sections imaged one by one all got the first section's image size and pixel size.** Single-image
