@@ -460,6 +460,34 @@ def apply_suggested_mips(cs: "ConfigStore", suggested: dict, thumbnail_mip: int,
     return record, notes
 
 
+def apply_render_resolution(cs: "ConfigStore", suggested: dict, resolution_nm: float | None) -> tuple[dict, list[str]]:
+    """
+    Sections whose pixel sizes differ are rendered onto one grid, Stitching → rendering.resolution.
+    Set it to *resolution_nm*, or with None (the sections share one pixel size) take back a value the
+    workbench set earlier; a value chosen by hand is kept. Same record as apply_suggested_mips.
+    """
+    name, key = "stitching.rendering.resolution", "rendering.resolution"
+    record = dict(suggested or {})
+    notes: list[str] = []
+    current = cs.get("stitching", key, None)
+    mine = not cs["stitching"].is_overridden(key) or (name in record and current == record[name])
+    if not mine:
+        if resolution_nm is not None and current != resolution_nm:
+            notes.append(f"pixel size differs between sections: kept your montage resolution {current} nm "
+                         f"(Stitching → rendering.resolution; suggested {resolution_nm:.4g} nm)")
+        return record, notes
+    if resolution_nm is None:
+        if name in record:
+            cs.set("stitching", key, None)           # FEABAS's default: the pixel size of the coordinate files
+            record.pop(name)
+        return record, notes
+    cs.set("stitching", key, float(resolution_nm))
+    record[name] = float(resolution_nm)
+    notes.append(f"pixel size differs between sections: montages will be rendered at {resolution_nm:.4g} nm "
+                 f"(Stitching → rendering.resolution)")
+    return record, notes
+
+
 def parse_value(text: str, like):
     """Parse an edited string using the type of the current value."""
     t = text.strip()

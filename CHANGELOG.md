@@ -3,6 +3,38 @@
 All notable changes to FEABAS Workbench. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Sections imaged one by one all got the first section's image size and pixel size.** Single-image
+  overview sections (Zeiss Atlas, for example) differ in both from section to section, but every coordinate
+  file said those of the first tile, so FEABAS was given the wrong size and scale for the others.
+  - Each coordinate file now carries its section's own `{TILE_SIZE}` and `{RESOLUTION}` as long as the
+    Project page's tile size and pixel size fields hold what *Read from image metadata* put there. Values
+    typed in still apply to every section. The scan warns when sections differ.
+  - With differing pixel sizes, *Write coordinate files* sets Stitching → `rendering.resolution` to their
+    median, so all montages are rendered onto one grid, and takes it back once they no longer differ. A
+    value set by hand is kept.
+- **Fold and structure masks detected on a stitched mip level were stretched.** A stitched level is
+  rendered as whole tiles, so it reaches past the section on the right and bottom by up to one render tile.
+  Its masks were resized onto the thumbnail as a whole, which moved every fold towards the top-left, the
+  more the farther it lay from that corner.
+  - Detection now cuts the level to the section first, which also saves GPU time.
+  - Masks already on disk, imported tissue, fold and material masks, and the overlays are cut to the
+    section before they are resampled.
+  - On the Masks page such folds looked smaller than the tissue mask, squeezed into its top-left corner,
+    most visibly with thumbnails coarser than the detection level (mip5 thumbnails, folds at mip3). Material
+    masks composed from them have the folds in the wrong place, so FEABAS treats the real folds as ordinary
+    tissue. Compose those sections again. Aligning again (from *Mesh*) is worth it only for the best result
+    right at the folds: in one affected project the alignment next to folds was off by a median 50 nm,
+    against 30 nm elsewhere.
+- **A fold or structure detection on some sections dropped the record of all others.**
+  `masks/folds/fold_stats.json` and `masks/structures/structures.json` were rewritten with only the latest
+  run's sections (a preview on one section was enough), so the mip level the other masks were made at was
+  lost. Both files now keep every section, and a section that fails keeps its earlier result.
+  - The mip level is looked up per section, so sections detected at different levels can be combined.
+  - Dark-region and imported fold masks record their level too.
+
 ## [0.3.10] – 2026-11-13
 
 ### Fixed

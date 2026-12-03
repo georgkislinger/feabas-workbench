@@ -591,22 +591,19 @@ class MasksPage(Page):
                 rgba[~t] = (230, 60, 60, a)
                 self.view.set_overlay("tissue", rgba)
         if self.ov_folds.isChecked():
-            fm = self.store.fold_mask(sec)
+            fm = self.store.folds_at(sec, (h, w))       # cut to the section if detected on a padded montage level
             if fm is not None:
-                fm = self._fit(fm.astype(np.uint8), (h, w)) > 0
                 rgba = np.zeros((h, w, 4), np.uint8); rgba[fm] = (250, 220, 40, a)
                 self.view.set_overlay("folds", rgba)
                 info.append(f"folds {100 * fm.mean():.2f}%")
         if self.ov_prob.isChecked():
-            pr = self.store.fold_prob(sec)
+            pr = self.store.fold_prob_at(sec, (h, w))
             if pr is not None:
-                pr = self._fit(pr, (h, w))
                 rgba = np.zeros((h, w, 4), np.uint8); rgba[..., 0] = 255; rgba[..., 1] = 120; rgba[..., 3] = (pr.astype(np.uint16) * a // 255).astype(np.uint8)
                 self.view.set_overlay("prob", rgba)
         if self.ov_struct.isChecked():
-            s = self.store.structure_mask(sec)
+            s = self.store.structures_at(sec, (h, w))
             if s is not None:
-                s = self._fit(s.astype(np.uint8), (h, w)) > 0
                 rgba = np.zeros((h, w, 4), np.uint8); rgba[s] = (60, 220, 120, a)
                 self.view.set_overlay("struct", rgba)
         if self.ov_frame.isChecked():
@@ -808,6 +805,7 @@ class MasksPage(Page):
             return
         store = self.store
         max_grey, min_px, dil = self.fold_dark_max.value(), self.fold_min.value(), self.fold_dil.value()
+        tm = store.thumbnail_mip()
 
         def work(progress=None, cancelled=None):
             out = {}
@@ -818,6 +816,7 @@ class MasksPage(Page):
                 if img is not None:
                     m = dark_regions(img, max_grey, min_px, dil)
                     write_mask(store.folds_dir / f"{s}.png", (m * 255).astype(np.uint8))
+                    store.note_folds(s, m, tm)
                     out[s] = float(m.mean())
                 progress(i, len(secs), s)
             return out
@@ -856,7 +855,11 @@ class MasksPage(Page):
                 if p:
                     items.append({"section": s, "image": str(p), "mip": self.store.thumbnail_mip()})
             else:
-                items.append({"section": s, "tiled_base": str(stitched_dir(self.project.root, self.ctx.configs)), "mip": int(src)})
+                it = {"section": s, "tiled_base": str(stitched_dir(self.project.root, self.ctx.configs)), "mip": int(src)}
+                ext = self.store.section_shape_at(s, int(src))      # the montage level without its tile padding
+                if ext:
+                    it["extent"] = list(ext)
+                items.append(it)
         if not items:
             QMessageBox.information(self, "Folds", "No input images for the checked sections.")
             return

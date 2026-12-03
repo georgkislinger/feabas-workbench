@@ -12,12 +12,11 @@ img/255 normalisation) and this workbench's own fold_train output.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
 
-from feabas_workbench.workers.common import load_spec, progress, result, log, run
+from feabas_workbench.workers.common import load_spec, progress, result, log, run, read_summary, write_summary
 
 
 def build_model(encoder: str = "resnet34"):
@@ -125,6 +124,11 @@ def postprocess(prob: np.ndarray, thr: float, min_area: int, dilate: int, close:
 
 
 def load_section_image(item: dict) -> np.ndarray:
+    """
+    The image of one section. A stitched mip level is rendered as whole tiles and so padded on the right
+    and bottom; item['extent'] = [height, width] (the section at that mip on the thumbnail's grid) cuts
+    it to the section, so the outputs lie 1:1 on the thumbnail's grid instead of being stretched later.
+    """
     from feabas_workbench.core.images import imread, TiledSectionSource
     if "image" in item:
         return imread(item["image"])
@@ -134,7 +138,15 @@ def load_section_image(item: dict) -> np.ndarray:
     if not lvl:
         raise RuntimeError(f"{item['section']}: mip{mip} not rendered")
     l = lvl[0]
-    return src.read(mip, 0, 0, l.width, l.height)
+    h, w = l.height, l.width
+    ext = item.get("extent")
+    if ext:
+        h, w = min(h, int(ext[0])), min(w, int(ext[1]))
+    img = src.read(mip, 0, 0, w, h)
+    if ext and (img.shape[0] < int(ext[0]) or img.shape[1] < int(ext[1])):
+        pad = [(0, max(0, int(ext[0]) - img.shape[0])), (0, max(0, int(ext[1]) - img.shape[1]))] + [(0, 0)] * (img.ndim - 2)
+        img = np.pad(img, pad)
+    return img
 
 
 def main() -> int:
@@ -153,7 +165,8 @@ def main() -> int:
     norm = spec.get("normalization", meta.get("normalization", "div255"))
     progress(0, len(items), "starting")
     n_fail = 0
-    stats = {}
+    stats_file = out_dir / "fold_stats.json"
+    stats = read_summary(stats_file)
     for i, item in enumerate(items, 1):
         sec = item["section"]
         try:
@@ -166,10 +179,10 @@ def main() -> int:
             cv2.imwrite(str(out_dir / f"{sec}.png"), (mask * 255).astype(np.uint8))
             stats[sec] = {"fold_pct": float(100.0 * mask.mean()), "shape": list(mask.shape), "mip": int(item.get("mip", 0))}
         except Exception as e:  # noqa: BLE001
-            n_fail += 1
+            n_fail += 1                       # an earlier result of this section (files and entry) stays as it was
             log(f"FAILED {sec}: {e}")
         progress(i, len(items), sec)
-    (out_dir / "fold_stats.json").write_text(json.dumps(stats, indent=1), encoding="utf-8")
+    write_summary(stats_file, stats)
     result({"n_done": len(items) - n_fail, "n_failed": n_fail, "out_dir": str(out_dir)})
     return 1 if n_fail else 0
 

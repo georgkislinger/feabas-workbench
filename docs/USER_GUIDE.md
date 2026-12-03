@@ -397,16 +397,23 @@ name…** first so the section number lands in the filename.
 
 | Control | What it does | Notes |
 |---|---|---|
-| **Pixel size** | xy pixel size at mip0, in nm. | Drives the mip suggestions and the exported voxel size. A wrong value gives wrong scale bars everywhere downstream. |
+| **Pixel size** | xy pixel size at mip0, in nm. | Drives the mip suggestions and the exported voxel size. A wrong value gives wrong scale bars everywhere downstream. Left at what the metadata says, each section keeps its own pixel size (see below); a value you type in applies to every section. |
 | **Section thickness** | z step in nm. | Used to pick the fine-alignment working mip: the mip whose xy resolution is closest below the thickness. |
 | **Read from image metadata** | Reads the first tile: width, height, dtype, pixel size, presence of stage coordinates. | Press it before scanning; it fills tile width/height for you. |
-| **Tile width / height** | Tile size in pixels. | Set by hand only if the metadata is unreadable. |
+| **Tile width / height** | Tile size in pixels. | Set by hand only if the metadata is unreadable. Left at what the metadata says, each section keeps its own image size; a size you type in applies to every section. |
 | **Placement** | *Regular grid from indices*: tile (col,row) goes to `(col·(width−overlap), row·(height−overlap))`. *Microscope stage positions*: reads stage coordinates from the TIFF metadata (Thermo FEI tags, or the Zeiss Atlas Fibics XML block where the pixel size is field of view ÷ image size and tile offsets come from the mosaic entry when the stage position is per mosaic) and rotates them into image space. | Grid is fine for almost everything — FEABAS refines positions during matching, so ±10 % is harmless. Use stage placement for irregular or drifting acquisitions. |
 | **Overlap x / y** + **unit** | Nominal overlap between neighbours, in % of tile or in pixels. | ~10 % is typical. Too small an overlap combined with a small search margin is the classic cause of failed matches. |
 | **Estimate overlap from stage** | Derives the real overlap from one section's stage coordinates and switches the unit to pixels. | Use whenever stage positions exist. |
 | **flip columns / flip rows** | Mirrors the index → position mapping. | When the preview grid is mirrored relative to reality. |
 | **Section number offset** | Added to the z parsed from the filename. | To start numbering at 0/1, or to concatenate two acquisitions. |
 | **Paths in coord files** | `relative to tile folder` (default) or `absolute`. | Relative keeps the project movable; absolute is safer when tiles live on a share mounted differently elsewhere. |
+
+Sections imaged one by one – single-image Zeiss Atlas overviews, for example – often differ in image size
+and pixel size from section to section. As long as the pixel size and tile size fields hold what *Read from
+image metadata* put there, every section's coordinate file gets that section's own `{TILE_SIZE}` and
+`{RESOLUTION}`; the scan warns when they differ. With differing pixel sizes, *Write coordinate files* also sets
+Stitching → `rendering.resolution` to their median, so FEABAS renders every montage onto one common grid. A value
+you set there yourself is kept; the one the workbench set is taken back once the sections share one pixel size again.
 
 ### Scan & preview
 
@@ -809,7 +816,7 @@ the log when most of a section's detected folds were swallowed that way.
 | **grey ≤** (0) | Dark-region method: a pixel counts as fold at or below this grey level. | Raise to 3–10 if the fold edges are not exactly black after downsampling. |
 | **Preview on current section** | Runs the chosen method on the section you are looking at. | Check the overlay before running the stack. |
 | **Checkpoint** | The fold U-Net weights. Defaults to the bundled checkpoint if present. | Replace with one you trained in the next tab. |
-| **run on** | `thumbnails`, or a `stitched sections mipN` folder if PNG tiles were rendered. | Use a finer mip when folds are only a few pixels wide in the thumbnail; the workbench then also writes higher-resolution masks to `align/material_masks`. |
+| **run on** | `thumbnails`, or a `stitched sections mipN` folder if PNG tiles were rendered. | Use a finer mip when folds are only a few pixels wide in the thumbnail; the workbench then also writes higher-resolution masks to `align/material_masks`. A stitched level is cut to the section before detection (its last row and column of render tiles reach past it), so its masks lie exactly on the thumbnail. Sections can be detected at different levels; each keeps its own. |
 | **threshold** (0.5) | Probability above which a pixel counts as fold. | Lower to catch faint folds (more false positives), raise if normal tissue is flagged. Check with the *fold probability* overlay. |
 | **tile / overlap** (1024 / 128, under *Advanced U-Net settings*) | Tiled inference geometry. | Lower the tile size on small GPUs; raise the overlap if you see tile-edge artefacts in the fold mask. |
 | **drop fold blobs smaller than px** (50) | Fold regions with fewer pixels than this are speckle and are dropped. | Raise to remove speckle. |

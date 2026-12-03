@@ -19,6 +19,22 @@ def log(msg: str) -> None:
     print(str(msg), flush=True)
 
 
+def read_summary(path: Path) -> dict:
+    """
+    A per-section summary JSON written by an earlier run ({} if missing or unreadable). Runs on some
+    sections (a preview, a re-run) update their entries and keep everyone else's.
+    """
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def write_summary(path: Path, summary: dict) -> None:
+    Path(path).write_text(json.dumps(dict(sorted(summary.items())), indent=1), encoding="utf-8")
+
+
 def load_spec(description: str = "") -> dict:
     ap = argparse.ArgumentParser(description=description)
     ap.add_argument("--spec", required=True, help="JSON spec file")

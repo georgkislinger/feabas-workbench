@@ -527,7 +527,11 @@ class AlignPage(Page):
                 if p:
                     items.append({"section": s, "image": str(p), "mip": self.store.thumbnail_mip()})
             else:
-                items.append({"section": s, "tiled_base": str(stitched_dir(self.project.root, self.ctx.configs)), "mip": int(src)})
+                it = {"section": s, "tiled_base": str(stitched_dir(self.project.root, self.ctx.configs)), "mip": int(src)}
+                ext = self.store.section_shape_at(s, int(src))      # the montage level without its tile padding
+                if ext:
+                    it["extent"] = list(ext)
+                items.append(it)
         if not items:
             QMessageBox.information(self, "Sections", "No thumbnails for the checked sections (run the Masks → Thumbnails step).")
             return
@@ -624,17 +628,17 @@ class AlignPage(Page):
         self.s_view.clear_overlays(); self.s_view.clear_points()
         if what == "struct":
             self.s_view.set_image(to_uint8(img))
-            s = self.store.structure_mask(sec)
+            s = self.store.structures_at(sec, img.shape[:2])     # cut to the section if found on a padded montage level
             n = 0
             if s is not None:
-                from ...core.masks import resize_mask
-                s = resize_mask(s.astype(np.uint8), img.shape[:2]) > 0
                 rgba = np.zeros((*img.shape[:2], 4), np.uint8); rgba[s] = (60, 220, 120, 120)
                 self.s_view.set_overlay("s", rgba)
                 dj = self.store.structures_dir / f"{sec}.json"
                 if dj.is_file():
                     d = json.loads(dj.read_text(encoding="utf-8"))
-                    sc = img.shape[1] / d["shape"][1]
+                    # detection pixels -> thumbnail pixels: by mip level, as the image may have been padded
+                    sc = (2.0 ** (int(d["mip"]) - self.store.thumbnail_mip()) if d.get("mip") is not None
+                          else img.shape[1] / d["shape"][1])
                     pts = np.array([[x["cx"] * sc, x["cy"] * sc] for x in d["detections"]]) if d["detections"] else None
                     n = len(d["detections"])
                     self.s_view.set_points(pts, color=theme.OK, radius=max(2, img.shape[1] / 600))
